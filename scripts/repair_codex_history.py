@@ -16,7 +16,7 @@ What it does (apply mode), after backing everything up first:
 
 Standard library only. Works on Python 3.8+. The config-alias step needs 3.11+
 (tomllib); without it the SQLite + JSONL rewrite still applies and is normally
-enough. Part of https://github.com/HeiGeAi/agent-history-rescue (MIT).
+enough. Part of https://github.com/HeiGeAi/agent-history-rescue (MITNC-1.0).
 """
 
 from __future__ import annotations

@@ -9,7 +9,7 @@ those conversations into Codex so they show up in the desktop sidebar:
 
 Backs up state*.sqlite first. Only inserts new rows and writes new files; never
 edits or deletes your existing Codex data. Standard library only (sqlite3 + json),
-Python 3.8+. Part of https://github.com/HeiGeAi/agent-history-rescue (MIT).
+Python 3.8+. Part of https://github.com/HeiGeAi/agent-history-rescue (MITNC-1.0).
 
 Job file shape (JSON):
   {
