@@ -181,34 +181,41 @@ def session_index_entry(conv, sid, rollout_path, provider, cwd, archived=False):
 def append_session_index(index_path: Path, rows) -> int:
     """Atomically append missing rows while preserving existing/unknown lines."""
     file_mode = stat.S_IMODE(index_path.stat().st_mode) if index_path.exists() else 0o600
-    original = index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+    original = index_path.read_bytes() if index_path.exists() else b""
     existing_ids = set()
     for line in original.splitlines():
         try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
+            item = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             continue
-        if isinstance(item, dict) and item.get("id"):
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
             existing_ids.add(item["id"])
 
     additions = []
     for row in rows:
-        if row["id"] in existing_ids:
+        sid = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(sid, str) or not sid or sid in existing_ids:
             continue
-        additions.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
-        existing_ids.add(row["id"])
+        additions.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        existing_ids.add(sid)
     if not additions:
         return 0
 
+    # Existing bytes, including malformed lines, must survive unchanged.
+    first = re.search(rb"\r\n|\r|\n", original)
+    newline = first.group(0) if first else b"\n"
     content = original
-    if content and not content.endswith("\n"):
-        content += "\n"
-    content += "\n".join(additions) + "\n"
+    if content and not content.endswith((b"\n", b"\r")):
+        content += newline
+    content += newline.join(additions) + newline
     index_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = index_path.with_name(f".{index_path.name}.tmp-{uuid.uuid4().hex}")
     try:
-        temp_path.write_text(content, encoding="utf-8")
-        temp_path.chmod(file_mode)
+        with temp_path.open("xb") as stream:
+            temp_path.chmod(file_mode)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(temp_path, index_path)
     finally:
         try:

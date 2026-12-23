@@ -2,7 +2,7 @@
 
 <div align="center">
 
-![version](https://img.shields.io/badge/version-3.0.1-blue.svg)
+![version](https://img.shields.io/badge/version-3.0.2-blue.svg)
 ![node](https://img.shields.io/badge/node-%3E%3D16-brightgreen.svg)
 ![supports](https://img.shields.io/badge/supports-Claude%20Code%20%7C%20Codex-7c3aed.svg)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)

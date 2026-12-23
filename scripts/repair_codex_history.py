@@ -29,6 +29,8 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
+import tempfile
 import sys
 import uuid
 from pathlib import Path
@@ -408,11 +410,27 @@ def ensure_config_aliases(config_path, config, config_text, target_provider, sou
     return True
 
 
+def replace_jsonl(path: Path, lines) -> None:
+    """Publish a complete replacement, never a partially rewritten file."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.writelines(lines)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(name, mode)
+        os.replace(name, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(name)
+
+
 def patch_jsonl(files, sources, target, codex_home, backup_dir) -> int:
     changed_files = 0
     for file_path in files:
         try:
-            original = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
+            original = file_path.read_bytes().splitlines(keepends=True)
         except OSError:
             continue
         changed = False
@@ -421,8 +439,8 @@ def patch_jsonl(files, sources, target, codex_home, backup_dir) -> int:
             new_line = line
             if line.strip():
                 try:
-                    item = json.loads(line)
-                except json.JSONDecodeError:
+                    item = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     item = None
                 if isinstance(item, dict) and item.get("type") == "session_meta":
                     payload = item.get("payload") or {}
@@ -430,13 +448,13 @@ def patch_jsonl(files, sources, target, codex_home, backup_dir) -> int:
                     if isinstance(provider, str) and provider in sources:
                         payload["model_provider"] = target
                         item["payload"] = payload
-                        newline = "\n" if line.endswith("\n") else ""
-                        new_line = json.dumps(item, ensure_ascii=False, separators=(",", ":")) + newline
+                        newline = line[len(line.rstrip(b"\r\n")):]
+                        new_line = json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + newline
                         changed = True
             output.append(new_line)
         if changed:
             backup_jsonl(file_path, codex_home, backup_dir)
-            file_path.write_text("".join(output), encoding="utf-8")
+            replace_jsonl(file_path, output)
             changed_files += 1
     return changed_files
 
@@ -451,40 +469,42 @@ def patch_session_index(index_path: Path, sources: set, target: str, unarchive: 
     if not index_path.exists():
         return 0
     try:
-        original = index_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
+        original = index_path.read_bytes().splitlines(keepends=True)
+    except FileNotFoundError:
         return 0
 
     output: list = []
     changed_rows = 0
     for line in original:
-        newline = "\n" if line.endswith("\n") else ""
+        newline = line[len(line.rstrip(b"\r\n")):]
         try:
-            item = json.loads(line)
-        except json.JSONDecodeError:
+            item = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             output.append(line)
             continue
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
             output.append(line)
             continue
 
         changed = False
-        if item.get("model_provider") in sources:
+        provider = item.get("model_provider")
+        if isinstance(provider, str) and provider in sources:
             item["model_provider"] = target
             changed = True
-        if unarchive and item.get("archived"):
+        archived = item.get("archived")
+        if unarchive and isinstance(archived, int) and archived == 1:
             item["archived"] = False
             if "archived_at" in item:
                 item["archived_at"] = None
             changed = True
         if changed:
-            output.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + newline)
+            output.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + newline)
             changed_rows += 1
         else:
             output.append(line)
 
     if changed_rows:
-        index_path.write_text("".join(output), encoding="utf-8")
+        replace_jsonl(index_path, output)
     return changed_rows
 
 
