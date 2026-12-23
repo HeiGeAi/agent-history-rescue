@@ -183,9 +183,9 @@ def append_session_index(index_path: Path, rows) -> int:
     file_mode = stat.S_IMODE(index_path.stat().st_mode) if index_path.exists() else 0o600
     original = index_path.read_bytes() if index_path.exists() else b""
     existing_ids = set()
-    for line in original.splitlines():
+    for pos, line in enumerate(original.splitlines()):
         try:
-            item = json.loads(line.decode("utf-8"))
+            item = json.loads(line.decode("utf-8-sig" if pos == 0 else "utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(item, dict) and isinstance(item.get("id"), str):
@@ -196,7 +196,12 @@ def append_session_index(index_path: Path, rows) -> int:
         sid = row.get("id") if isinstance(row, dict) else None
         if not isinstance(sid, str) or not sid or sid in existing_ids:
             continue
-        additions.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        try:
+            encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except UnicodeEncodeError:
+            # A malformed escaped surrogate must not abort the remaining rows.
+            continue
+        additions.append(encoded)
         existing_ids.add(sid)
     if not additions:
         return 0

@@ -22,6 +22,7 @@ enough. Part of https://github.com/HeiGeAi/agent-history-rescue (MITNC-1.0).
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime as dt
 import json
@@ -245,11 +246,23 @@ def iter_rollout_files(codex_home: Path) -> list:
     return sorted(files)
 
 
+def encode_jsonl_row(item: dict, original: bytes) -> bytes | None:
+    """Keep an invalid escaped surrogate in its original row, without losing later rows."""
+    try:
+        content = json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    prefix = codecs.BOM_UTF8 if original.startswith(codecs.BOM_UTF8) else b""
+    ending = original[len(original.rstrip(b"\r\n")):]
+    return prefix + content + ending
+
+
 def jsonl_provider_counts(files: list, providers: set) -> dict:
     counts = {provider: 0 for provider in providers}
     for file_path in files:
         try:
-            with file_path.open("r", encoding="utf-8") as handle:
+            # Surrogate escapes preserve undecodable bytes until the row is validated.
+            with file_path.open("r", encoding="utf-8-sig", errors="surrogateescape") as handle:
                 for line in handle:
                     try:
                         item = json.loads(line)
@@ -260,7 +273,7 @@ def jsonl_provider_counts(files: list, providers: set) -> dict:
                         if isinstance(item, dict) and item.get("type") == "session_meta"
                         and isinstance(item.get("payload"), dict) else None
                     )
-                    if isinstance(provider, str) and provider in counts:
+                    if isinstance(provider, str) and provider in counts and encode_jsonl_row(item, b"") is not None:
                         counts[provider] += 1
         except OSError:
             continue
@@ -435,11 +448,11 @@ def patch_jsonl(files, sources, target, codex_home, backup_dir) -> int:
             continue
         changed = False
         output: list = []
-        for line in original:
+        for pos, line in enumerate(original):
             new_line = line
             if line.strip():
                 try:
-                    item = json.loads(line.decode("utf-8"))
+                    item = json.loads(line.decode("utf-8-sig" if pos == 0 else "utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     item = None
                 if isinstance(item, dict) and item.get("type") == "session_meta":
@@ -448,9 +461,10 @@ def patch_jsonl(files, sources, target, codex_home, backup_dir) -> int:
                     if isinstance(provider, str) and provider in sources:
                         payload["model_provider"] = target
                         item["payload"] = payload
-                        newline = line[len(line.rstrip(b"\r\n")):]
-                        new_line = json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + newline
-                        changed = True
+                        encoded = encode_jsonl_row(item, line)
+                        if encoded is not None:
+                            new_line = encoded
+                            changed = True
             output.append(new_line)
         if changed:
             backup_jsonl(file_path, codex_home, backup_dir)
@@ -475,10 +489,9 @@ def patch_session_index(index_path: Path, sources: set, target: str, unarchive: 
 
     output: list = []
     changed_rows = 0
-    for line in original:
-        newline = line[len(line.rstrip(b"\r\n")):]
+    for pos, line in enumerate(original):
         try:
-            item = json.loads(line.decode("utf-8"))
+            item = json.loads(line.decode("utf-8-sig" if pos == 0 else "utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             output.append(line)
             continue
@@ -497,8 +510,9 @@ def patch_session_index(index_path: Path, sources: set, target: str, unarchive: 
             if "archived_at" in item:
                 item["archived_at"] = None
             changed = True
-        if changed:
-            output.append(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + newline)
+        encoded = encode_jsonl_row(item, line) if changed else None
+        if encoded is not None:
+            output.append(encoded)
             changed_rows += 1
         else:
             output.append(line)

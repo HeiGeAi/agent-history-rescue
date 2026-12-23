@@ -60,3 +60,32 @@ class IndexRows(unittest.TestCase):
         backup.mkdir()
         self.assertEqual(repair.patch_jsonl([self.path], {"old"}, "new", self.home, backup), 1)
         self.assertEqual(self.path.read_bytes(), raw.replace(b"old", b"new"))
+
+    def test_first_index_row_preserves_bom_and_is_not_duplicated(self):
+        original = b'\xef\xbb\xbf{"id":"one","model_provider":"old"}\r\n{"id":"two","model_provider":"old"}\n'
+        self.path.write_bytes(original)
+        self.assertEqual(ingest.append_session_index(self.path, [{"id": "one"}]), 0)
+        self.assertEqual(repair.patch_session_index(self.path, {"old"}, "new", False), 2)
+        self.assertEqual(self.path.read_bytes(), original.replace(b"old", b"new"))
+        self.assertEqual(ingest.append_session_index(self.path, [{"id": "one"}]), 0)
+
+    def test_rollout_counts_and_repairs_skip_malformed_data_consistently(self):
+        first = b'\xef\xbb\xbf{"type":"session_meta","payload":{"model_provider":"old"}}\r\n'
+        malformed = b'\xffbad\n{"type":"session_meta","payload":{"model_provider":"old","title":"\\ud800"}}\n'
+        tail = b'{"type":"session_meta","payload":{"model_provider":"old"}}'
+        self.path.write_bytes(first + malformed + tail)
+        backup = self.home / "backup"
+        backup.mkdir()
+        self.assertEqual(repair.jsonl_provider_counts([self.path], {"old"}), {"old": 2})
+        self.assertEqual(repair.patch_jsonl([self.path], {"old"}, "new", self.home, backup), 1)
+        self.assertEqual(self.path.read_bytes(), first.replace(b"old", b"new") + malformed + tail.replace(b"old", b"new"))
+        self.assertEqual(repair.jsonl_provider_counts([self.path], {"old", "new"}), {"old": 0, "new": 2})
+
+    def test_malformed_unicode_cannot_abort_an_index_batch(self):
+        broken = b'{"id":"broken","model_provider":"old","title":"\\ud800"}\r\n'
+        valid = b'{"id":"ok","model_provider":"old"}\r\n'
+        self.path.write_bytes(broken + valid)
+        self.assertEqual(repair.patch_session_index(self.path, {"old"}, "new", False), 1)
+        self.assertEqual(self.path.read_bytes(), broken + valid.replace(b"old", b"new"))
+        self.assertEqual(ingest.append_session_index(self.path, [{"id": "bad", "title": "\ud800"}, {"id": "more"}]), 1)
+        self.assertTrue(self.path.read_bytes().endswith(b'{"id":"more"}\r\n'))
